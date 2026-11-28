@@ -95,15 +95,15 @@ function drawField(el, stories) {
 // puis on écarte les bulles qui se chevauchent.
 function spread(nodes, W, H, pad) {
   const area = nodes.reduce((a, n) => a + Math.PI * n.r * n.r, 0);
-  const k = Math.min(1.7, Math.sqrt((0.56 * W * H) / area));
+  const k = Math.min(1.7, Math.sqrt((0.5 * W * H) / area));
   const cx = W / 2, cy = H / 2, sx = Math.max(1, W / H);
   for (const n of nodes) { n.r *= k; n.x = cx + (n.x - cx) * k * sx; n.y = cy + (n.y - cy) * k; }
-  for (let it = 0; it < 320; it++) {
+  for (let it = 0; it < 600; it++) {
     let moved = false;
     for (let i = 0; i < nodes.length; i++) for (let j = i + 1; j < nodes.length; j++) {
       const a = nodes[i], b = nodes[j];
       let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 0.01;
-      const min = a.r + b.r + pad;
+      const min = a.r + b.r + pad + (i === 0 ? 9 : 0);
       if (d < min) {
         const m = (min - d) / 2, wa = b.r / (a.r + b.r), wb = a.r / (a.r + b.r);
         dx /= d; dy /= d;
