@@ -230,34 +230,34 @@ def cluster(arts):
 
 
 # ---------------------------------------------------------------- classement
-def classify_domain(text, hints, cats):
-    t = " " + fold(text) + " "
-    scores = {d: 0.0 for d in DOMAINS}
-    for d, words in DOMAIN_KEYWORDS.items():
-        for w in words:
-            if w in t:
-                scores[d] += 1
-    for h in hints:
+def _hits(words, title, body):
+    """Mots trouvés dans les titres (poids 3) et dans les chapôs (poids 1)."""
+    return sum(3 * title.count(w) + body.count(w) for w in words)
+
+
+def classify_domain(title, body, hints, cats):
+    t, b = " " + fold(title) + " ", " " + fold(body) + " "
+    scores = {d: float(_hits(words, t, b)) for d, words in DOMAIN_KEYWORDS.items()}
+    for h in set(hints):  # chaque rubrique de flux compte une seule fois
         if h:
-            scores[h] += 0.8
-    for c in cats:
-        fc = fold(c)
+            scores[h] += 2
+    for c in set(cats):
+        fc = " " + fold(c) + " "
         for d, words in DOMAIN_KEYWORDS.items():
-            if any(w.strip() in fc for w in words[:12]):
-                scores[d] += 0.5
+            if any(w in fc for w in words):
+                scores[d] += 1
     best = max(scores, key=scores.get)
     return best if scores[best] > 0 else "societe"
 
 
-def classify_scale(text, scales):
-    t = " " + fold(text) + " "
-    eu = sum(1 for w in EUROPE_KEYWORDS if w in t)
-    mo = sum(1 for w in MONDE_KEYWORDS if w in t)
-    fr = sum(1 for w in FRANCE_KEYWORDS if w in t)
-    votes = {"france": fr * 1.0, "europe": eu * 1.2, "monde": mo * 1.0}
-    for s in scales:
-        if s:
-            votes[s] += 0.7
+def classify_scale(title, body, scales):
+    t, b = " " + fold(title) + " ", " " + fold(body) + " "
+    votes = {"france": _hits(FRANCE_KEYWORDS, t, b) * 1.0,
+             "europe": _hits(EUROPE_KEYWORDS, t, b) * 1.1,
+             "monde": _hits(MONDE_KEYWORDS, t, b) * 1.0}
+    for sc in set(scales):
+        if sc:
+            votes[sc] += 2
     if max(votes.values()) == 0:
         return "france"  # flux généralistes français sans indice géographique
     return max(votes, key=votes.get)
@@ -279,9 +279,10 @@ def build_story(g, now):
     lead = ordered[0]
     summary = next((a["summary"] for a in ordered if len(a["summary"]) > 60), lead["summary"])
     image = lead["image"] or next((a["image"] for a in ordered if a["image"]), "")
-    text = " ".join(a["title"] + " " + a["summary"] for a in g)
-    domain = classify_domain(text, [a["hint"] for a in g], [c for a in g for c in a["cats"]])
-    scale = classify_scale(text, [a["scale"] for a in g])
+    titles = " | ".join(a["title"] for a in g)
+    bodies = " | ".join(a["summary"] for a in g)
+    domain = classify_domain(titles, bodies, [a["hint"] for a in g], [c for a in g for c in a["cats"]])
+    scale = classify_scale(titles, bodies, [a["scale"] for a in g])
     sid = hashlib.sha1(fold(lead["title"]).encode()).hexdigest()[:10]
     return {
         "id": sid,
