@@ -201,26 +201,44 @@ def collect():
 
 
 # ---------------------------------------------------------------- regroupement
+IDF = {}
+
+
+def compute_idf(arts):
+    """Un mot rare (« Eisenkot ») pèse plus qu'un mot fréquent (« 2027 »)."""
+    import math
+    df = {}
+    for a in arts:
+        for t in a["tok"]:
+            df[t] = df.get(t, 0) + 1
+    n = max(len(arts), 1)
+    IDF.clear()
+    IDF.update({t: math.log(n / c) for t, c in df.items()})
+
+
+def weight(toks):
+    return sum(IDF.get(t, 4.0) for t in toks)
+
+
 def similar(a, b):
     """Deux articles parlent-ils du même sujet ?"""
-    common_t = a["ttok"] & b["ttok"]
-    common = a["tok"] & b["tok"]
-    small = min(len(a["tok"]), len(b["tok"])) or 1
-    if len(common_t) >= 3:
+    wt = weight(a["ttok"] & b["ttok"])
+    if wt >= 10.5:
         return True
-    if len(common_t) >= 2 and len(common) >= 4:
-        return True
-    return len(common) >= 6 and len(common) / small >= 0.4
+    return wt >= 5 and weight(a["tok"] & b["tok"]) >= 18
 
 
 def cluster(arts):
+    compute_idf(arts)
     arts.sort(key=lambda a: a["date"], reverse=True)
     groups = []
     for a in arts:
         best = None
         for g in groups:
-            hits = sum(1 for b in g[:6] if similar(a, b))
-            if hits and (best is None or hits > best[0]):
+            if not similar(a, g[0]):  # le premier article du groupe sert de référence
+                continue
+            hits = 1 + sum(1 for b in g[1:6] if similar(a, b))
+            if best is None or hits > best[0]:
                 best = (hits, g)
         if best:
             best[1].append(a)
