@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+"""Collecte, regroupe et classe les actualités, puis écrit les fichiers JSON
+lus par l'application (dossier data/).
+
+Principe de neutralité :
+  * l'importance d'un sujet = combien de rédactions DIFFÉRENTES le traitent,
+    s'il est mis à la une, et sa fraîcheur. Aucune source ne pèse plus qu'une
+    autre dans ce calcul ;
+  * le titre affiché est repris en priorité d'une source de service public
+    ou institutionnelle ;
+  * les résumés sont construits uniquement à partir des titres et chapôs,
+    sans commentaire ajouté.
+
+Aucune dépendance externe : bibliothèque standard Python uniquement.
+"""
+import datetime as dt
+import email.utils
+import hashlib
+import html
+import json
+import os
+import re
+import sys
+import unicodedata
+import urllib.request
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, os.path.dirname(__file__))
+from sources import SOURCES  # noqa: E402
+from lexicon import DOMAINS, DOMAIN_KEYWORDS, EUROPE_KEYWORDS, MONDE_KEYWORDS, FRANCE_KEYWORDS, STOPWORDS  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "data")
+PARIS = ZoneInfo("Europe/Paris")
+UA = "Mozilla/5.0 (compatible; TableauActualites/1.0; lecteur RSS personnel)"
+MAX_AGE_H = 36            # articles plus anciens ignorés pour l'édition
+EDITION_SIZE = 90         # sujets conservés dans l'édition courante
+DAY_KEEP = 40             # sujets conservés par jour (les plus importants)
+DAY_KEEP_OLD = 15         # au-delà de 7 jours, on ne garde que les 15 premiers
+WEEK_KEEP = 20            # sujets retenus dans le bilan de la semaine
+NS = {
+    "media": "http://search.yahoo.com/mrss/",
+    "content": "http://purl.org/rss/1.0/modules/content/",
+    "dc": "http://purl.org/dc/elements/1.1/",
+    "atom": "http://www.w3.org/2005/Atom",
+}
+
+
+# ---------------------------------------------------------------- utilitaires
+def fetch(url, timeout=20, limit=3_000_000):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read(limit)
+
+
+def clean(text, n=None):
+    if not text:
+        return ""
+    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = re.sub(r"\s+", " ", text).strip()
+    if n and len(text) > n:
+        cut = text[:n].rsplit(" ", 1)[0]
+        text = cut.rstrip(",;:") + "…"
+    return text
+
+
+def fold(s):
+    s = unicodedata.normalize("NFD", s.lower())
+    return "".join(c for c in s if unicodedata.category(c) != "Mn")
+
+
+def tokens(text):
+    out = set()
+    for w in re.findall(r"[a-z0-9]+", fold(text)):
+        if len(w) < 4 or w in STOPWORDS or w.isdigit() and len(w) != 4:
+            continue
+        if len(w) > 5 and w.endswith(("s", "x")):
+            w = w[:-1]
+        out.add(w[:9])  # racine grossière : « présidentielle » ≈ « présidentiel »
+    return out
+
+
+def parse_date(s):
+    if not s:
+        return None
+    s = s.strip()
+    try:
+        d = email.utils.parsedate_to_datetime(s)
+    except (TypeError, ValueError):
+        try:
+            d = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=dt.timezone.utc)
+    return d.astimezone(dt.timezone.utc)
+
+
+def find_image(item):
+    for tag in ("media:content", "media:thumbnail"):
+        best, best_w = None, -1
+        for el in item.findall(tag, NS):
+            url = el.get("url")
+            if not url:
+                continue
+            if el.get("medium") not in (None, "image") and not re.search(r"\.(jpe?g|png|webp)", url, re.I):
+                continue
+            w = int(el.get("width") or 0)
+            if w > best_w:
+                best, best_w = url, w
+        if best:
+            return best
+    for el in item.findall("media:group/media:content", NS):
+        if el.get("url"):
+            return el.get("url")
+    enc = item.find("enclosure")
+    if enc is not None and (enc.get("type", "").startswith("image") or re.search(r"\.(jpe?g|png|webp)", enc.get("url", ""), re.I)):
+        return enc.get("url")
+    raw = (item.findtext("content:encoded", "", NS) or "") + (item.findtext("description") or "")
+    m = re.search(r"<img[^>]+src=[\"']([^\"']+)", raw)
+    return m.group(1) if m else ""
+
+
+def og_image(url):
+    try:
+        page = fetch(url, timeout=12, limit=400_000).decode("utf-8", "ignore")
+    except Exception:
+        return ""
+    for pat in (r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)',
+                r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+                r'<meta[^>]+name=["\']twitter:image["\'][^>]+content=["\']([^"\']+)'):
+        m = re.search(pat, page, re.I)
+        if m:
+            return html.unescape(m.group(1))
+    return ""
+
+
+# ---------------------------------------------------------------- collecte
+def read_feed(src):
+    try:
+        root = ET.fromstring(fetch(src["url"]))
+    except Exception as e:  # flux indisponible : on continue sans lui
+        print(f"  ! {src['name']} {src['url']} : {e}", file=sys.stderr)
+        return []
+    items = root.findall(".//item") or root.findall(".//atom:entry", NS)
+    out = []
+    for it in items[:60]:
+        title = clean(it.findtext("title") or it.findtext("atom:title", "", NS))
+        link = (it.findtext("link") or "").strip()
+        if not link:
+            el = it.find("atom:link", NS)
+            link = el.get("href", "") if el is not None else ""
+        if not title or not link.startswith("http"):
+            continue
+        date = parse_date(it.findtext("pubDate") or it.findtext("dc:date", "", NS) or it.findtext("atom:updated", "", NS))
+        cats = [clean(c.text) for c in it.findall("category") if c.text]
+        out.append({
+            "title": title,
+            "link": link,
+            "summary": clean(it.findtext("description") or it.findtext("atom:summary", "", NS), 320),
+            "date": date,
+            "image": find_image(it),
+            "cats": cats,
+            "source": src["name"],
+            "family": src["family"],
+            "une": src["une"],
+            "hint": src["hint"],
+            "scale": src["scale"],
+            "neutral": src["neutral"],
+        })
+    print(f"  {len(out):3d} articles  {src['name']}  {src['url']}", file=sys.stderr)
+    return out
+
+
+def collect():
+    with ThreadPoolExecutor(12) as ex:
+        lists = list(ex.map(read_feed, SOURCES))
+    now = dt.datetime.now(dt.timezone.utc)
+    seen, arts = {}, []
+    for lst in lists:
+        for a in lst:
+            if a["date"] is None:
+                a["date"] = now
+            if (now - a["date"]).total_seconds() > MAX_AGE_H * 3600 or a["date"] > now + dt.timedelta(hours=2):
+                continue
+            key = re.sub(r"[?#].*", "", a["link"])
+            if key in seen:  # même article dans plusieurs flux de la même source
+                prev = seen[key]
+                prev["une"] = prev["une"] or a["une"]
+                prev["hint"] = prev["hint"] or a["hint"]
+                prev["scale"] = prev["scale"] or a["scale"]
+                prev["image"] = prev["image"] or a["image"]
+                continue
+            seen[key] = a
+            a["tok"] = tokens(a["title"]) | {t for t in tokens(a["summary"])}
+            a["ttok"] = tokens(a["title"])
+            arts.append(a)
+    return arts
+
+
+# ---------------------------------------------------------------- regroupement
+def similar(a, b):
+    """Deux articles parlent-ils du même sujet ?"""
+    common_t = a["ttok"] & b["ttok"]
+    common = a["tok"] & b["tok"]
+    small = min(len(a["tok"]), len(b["tok"])) or 1
+    if len(common_t) >= 3:
+        return True
+    if len(common_t) >= 2 and len(common) >= 4:
+        return True
+    return len(common) >= 6 and len(common) / small >= 0.4
+
+
+def cluster(arts):
+    arts.sort(key=lambda a: a["date"], reverse=True)
+    groups = []
+    for a in arts:
+        best = None
+        for g in groups:
+            hits = sum(1 for b in g[:6] if similar(a, b))
+            if hits and (best is None or hits > best[0]):
+                best = (hits, g)
+        if best:
+            best[1].append(a)
+        else:
+            groups.append([a])
+    return groups
+
+
+# ---------------------------------------------------------------- classement
+def classify_domain(text, hints, cats):
+    t = " " + fold(text) + " "
+    scores = {d: 0.0 for d in DOMAINS}
+    for d, words in DOMAIN_KEYWORDS.items():
+        for w in words:
+            if w in t:
+                scores[d] += 1
+    for h in hints:
+        if h:
+            scores[h] += 0.8
+    for c in cats:
+        fc = fold(c)
+        for d, words in DOMAIN_KEYWORDS.items():
+            if any(w.strip() in fc for w in words[:12]):
+                scores[d] += 0.5
+    best = max(scores, key=scores.get)
+    return best if scores[best] > 0 else "societe"
+
+
+def classify_scale(text, scales):
+    t = " " + fold(text) + " "
+    eu = sum(1 for w in EUROPE_KEYWORDS if w in t)
+    mo = sum(1 for w in MONDE_KEYWORDS if w in t)
+    fr = sum(1 for w in FRANCE_KEYWORDS if w in t)
+    votes = {"france": fr * 1.0, "europe": eu * 1.2, "monde": mo * 1.0}
+    for s in scales:
+        if s:
+            votes[s] += 0.7
+    if max(votes.values()) == 0:
+        return "france"  # flux généralistes français sans indice géographique
+    return max(votes, key=votes.get)
+
+
+def build_story(g, now):
+    sources = {}
+    for a in g:
+        sources.setdefault(a["source"], a)
+    n_src = len(sources)
+    une = len({a["source"] for a in g if a["une"]})
+    newest = max(a["date"] for a in g)
+    age_h = (now - newest).total_seconds() / 3600
+    fresh = max(0.0, 1 - age_h / MAX_AGE_H)
+    raw = 10 * n_src + 4 * une + min(len(g), 12) + 6 * fresh
+
+    # Titre : on privilégie une source neutre, puis la plus ancienne mention.
+    ordered = sorted(g, key=lambda a: (not a["neutral"], a["date"]))
+    lead = ordered[0]
+    summary = next((a["summary"] for a in ordered if len(a["summary"]) > 60), lead["summary"])
+    image = lead["image"] or next((a["image"] for a in ordered if a["image"]), "")
+    text = " ".join(a["title"] + " " + a["summary"] for a in g)
+    domain = classify_domain(text, [a["hint"] for a in g], [c for a in g for c in a["cats"]])
+    scale = classify_scale(text, [a["scale"] for a in g])
+    sid = hashlib.sha1(fold(lead["title"]).encode()).hexdigest()[:10]
+    return {
+        "id": sid,
+        "title": lead["title"],
+        "summary": summary,
+        "image": image,
+        "domain": domain,
+        "scale": scale,
+        "raw": round(raw, 2),
+        "sources": n_src,
+        "une": une,
+        "first": min(a["date"] for a in g).isoformat(timespec="minutes"),
+        "last": newest.isoformat(timespec="minutes"),
+        "articles": [
+            {"source": a["source"], "family": a["family"], "title": a["title"], "link": a["link"],
+             "date": a["date"].isoformat(timespec="minutes")}
+            for a in sorted(sources.values(), key=lambda a: a["date"])
+        ],
+        "_tok": sorted(set().union(*(a["ttok"] for a in g))),
+        "_lead": lead,
+    }
+
+
+def score(stories):
+    top = max((s["raw"] for s in stories), default=1) or 1
+    for s in stories:
+        s["score"] = round(100 * s["raw"] / top)
+    stories.sort(key=lambda s: (-s["raw"], s["last"]))
+    for i, s in enumerate(stories, 1):
+        s["rank"] = i
+
+
+def fill_images(stories, n=25):
+    """Pour les sujets les plus importants sans image dans le flux, on lit
+    l'image de partage (og:image) de l'article."""
+    todo = [s for s in stories[:n] if not s["image"]]
+
+    def work(s):
+        for art in s["articles"]:
+            img = og_image(art["link"])
+            if img.startswith("http"):
+                s["image"] = img
+                return
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(work, todo))
+    for s in stories:
+        if s["image"].startswith("//"):
+            s["image"] = "https:" + s["image"]
+        if not s["image"].startswith("https://"):
+            s["image"] = s["image"].replace("http://", "https://", 1) if s["image"].startswith("http://") else ""
+
+
+# ---------------------------------------------------------------- résumés
+SCALE_LABEL = {"france": "En France", "europe": "En Europe", "monde": "Dans le monde"}
+
+
+def q(t):
+    return "« " + t.rstrip(". ") + " »"
+
+
+def day_summary(day, stories, label):
+    if not stories:
+        return {"date": day, "label": label, "headline": "", "paragraphs": []}
+    top = stories[0]
+    paras = [f"Sujet le plus couvert : {q(top['title'])}, traité par {top['sources']} rédaction{'s' if top['sources'] > 1 else ''}. {top['summary']}".strip()]
+    for sc in ("france", "europe", "monde"):
+        items = [s for s in stories[1:] if s["scale"] == sc][:3]
+        if not items:
+            continue
+        txt = f"{SCALE_LABEL[sc]}, {q(items[0]['title'])}"
+        if len(items) > 1:
+            txt += ", puis " + " et ".join(q(s["title"]) for s in items[1:])
+        paras.append(txt + ".")
+    doms = {}
+    for s in stories[:DAY_KEEP]:
+        doms[s["domain"]] = doms.get(s["domain"], 0) + 1
+    mix = ", ".join(f"{DOMAINS[d]['label'].lower()} ({n})" for d, n in sorted(doms.items(), key=lambda x: -x[1])[:4])
+    paras.append(f"Répartition des principaux sujets : {mix}.")
+    return {"date": day, "label": label, "headline": top["title"], "paragraphs": paras}
+
+
+def week_summary(wk, days_data):
+    pool = {}
+    for d in days_data:
+        for s in d["stories"]:
+            cur = pool.get(s["id"])
+            if not cur or s["raw"] > cur["raw"]:
+                pool[s["id"]] = dict(s, day=d["date"])
+    stories = sorted(pool.values(), key=lambda s: -s["raw"])[:WEEK_KEEP]
+    paras = []
+    if stories:
+        paras.append(f"Sujet majeur de la semaine : {q(stories[0]['title'])} ({stories[0]['sources']} rédactions). {stories[0]['summary']}".strip())
+        for sc in ("france", "europe", "monde"):
+            items = [s for s in stories[1:] if s["scale"] == sc][:4]
+            if items:
+                paras.append(f"{SCALE_LABEL[sc]} : " + " ; ".join(q(s["title"]) for s in items) + ".")
+    timeline = [{"date": d["date"], "title": d["stories"][0]["title"]} for d in sorted(days_data, key=lambda d: d["date"]) if d["stories"]]
+    return {"week": wk, "from": min(d["date"] for d in days_data), "to": max(d["date"] for d in days_data),
+            "paragraphs": paras, "timeline": timeline, "stories": stories}
+
+
+# ---------------------------------------------------------------- persistance
+def load(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def save(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+
+
+def public(s):
+    return {k: v for k, v in s.items() if not k.startswith("_")}
+
+
+def merge_day(old, new):
+    """Fusionne l'édition du matin et celle du soir d'une même journée."""
+    by = {s["id"]: s for s in old}
+    for s in new:
+        match = by.get(s["id"])
+        if not match:
+            st = set(s.get("_tok", []))
+            for o in old:
+                ot = set(o.get("tok", []))
+                if len(st & ot) >= 3:
+                    match = o
+                    break
+        if match and match["raw"] >= s["raw"]:
+            match["sources"] = max(match["sources"], s["sources"])
+            continue
+        if match:
+            by.pop(match["id"], None)
+        by[s["id"]] = dict(public(s), tok=s["_tok"])
+    out = sorted(by.values(), key=lambda s: -s["raw"])[:DAY_KEEP]
+    for i, s in enumerate(out, 1):
+        s["rank"] = i
+    return out
+
+
+def main():
+    now = dt.datetime.now(dt.timezone.utc)
+    local = now.astimezone(PARIS)
+    edition = "matin" if local.hour < 13 else "soir"
+    day = local.date().isoformat()
+    print(f"Édition du {day} ({edition})", file=sys.stderr)
+
+    arts = collect()
+    if len(arts) < 20:
+        print("Trop peu d'articles récupérés, on conserve les données existantes.", file=sys.stderr)
+        sys.exit(1)
+    stories = [build_story(g, now) for g in cluster(arts)]
+    score(stories)
+    stories = stories[:EDITION_SIZE]
+    fill_images(stories)
+
+    counts = {}
+    for a in arts:
+        c = counts.setdefault(a["source"], {"name": a["source"], "family": a["family"], "count": 0})
+        c["count"] += 1
+    feeds_ok = sorted(counts.values(), key=lambda c: c["name"])
+    latest = {
+        "generated": now.isoformat(timespec="minutes"),
+        "edition": edition,
+        "date": day,
+        "articles": len(arts),
+        "sources": feeds_ok,
+        "stories": [public(s) for s in stories],
+    }
+    save(os.path.join(DATA, "latest.json"), latest)
+
+    # Journée : on garde les sujets les plus importants des deux éditions.
+    dpath = os.path.join(DATA, "days", f"{day}.json")
+    dold = load(dpath, {"date": day, "stories": []})
+    dstories = merge_day(dold["stories"], stories)
+    label = local.strftime("%d/%m/%Y")
+    save(dpath, {"date": day, "editions": sorted(set(dold.get("editions", [])) | {edition}),
+                 "summary": day_summary(day, dstories, label), "stories": dstories})
+
+    # Historique : au-delà de 7 jours, on ne garde que les plus importants.
+    index = load(os.path.join(DATA, "index.json"), {"days": [], "weeks": []})
+    days = sorted(set(index["days"]) | {day}, reverse=True)
+    for d in days:
+        if (local.date() - dt.date.fromisoformat(d)).days > 7:
+            p = os.path.join(DATA, "days", f"{d}.json")
+            dd = load(p, None)
+            if dd and len(dd["stories"]) > DAY_KEEP_OLD:
+                dd["stories"] = dd["stories"][:DAY_KEEP_OLD]
+                save(p, dd)
+
+    # Semaine ISO en cours.
+    iso = local.date().isocalendar()
+    wk = f"{iso[0]}-S{iso[1]:02d}"
+    wdays = [load(os.path.join(DATA, "days", f"{d}.json"), None) for d in days
+             if dt.date.fromisoformat(d).isocalendar()[:2] == iso[:2]]
+    wdays = [d for d in wdays if d]
+    save(os.path.join(DATA, "weeks", f"{wk}.json"), week_summary(wk, wdays))
+    weeks = sorted(set(index["weeks"]) | {wk}, reverse=True)
+
+    save(os.path.join(DATA, "index.json"), {"days": days, "weeks": weeks, "updated": latest["generated"]})
+    print(f"{len(arts)} articles, {len(stories)} sujets, {len(feeds_ok)} sources.", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
