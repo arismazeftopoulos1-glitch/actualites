@@ -38,9 +38,9 @@
   <section id="view-une" class="view">
     <div class="field-wrap">
       <div id="field" class="field" aria-label="Sujets en bulles, taille proportionnelle à l'importance"></div>
-      <p class="legend">Taille des bulles : importance du sujet, mesurée par le nombre de rédactions qui le traitent, sa présence à la une et sa fraîcheur. Couleur : domaine.</p>
+      <p class="legend">Taille : importance (pays et rédactions qui en parlent). Couleur : domaine.</p>
     </div>
-    <h2 class="sec">Classement</h2>
+    <h2 class="sec">Par ordre d'importance</h2>
     <ol id="ranking" class="ranking"></ol>
   </section>
 
@@ -69,10 +69,10 @@
   <!-- Méthode -->
   <section id="view-methode" class="view prose" hidden>
     <h2>Comment les sujets sont choisis</h2>
-    <p>Deux fois par jour, vers 6 h et 18 h, le tableau de bord lit les flux publics de rédactions aux lignes éditoriales variées, regroupe les articles qui parlent du même sujet, puis classe ces sujets.</p>
+    <p>Deux fois par jour, vers 6 h et 18 h, le tableau de bord lit les flux publics de rédactions de référence, françaises et étrangères (Royaume-Uni, États-Unis, Allemagne, Italie, Espagne, Belgique, Suisse, Canada, Japon, Inde, Qatar…), aux lignes éditoriales variées, regroupe les articles qui parlent du même sujet, puis classe ces sujets.</p>
     <h3>Pour limiter les biais</h3>
     <ul>
-      <li>L'importance d'un sujet ne dépend d'aucune rédaction en particulier : elle vient du <strong>nombre de rédactions différentes</strong> qui le traitent, de sa présence dans leurs « unes » et de sa fraîcheur. Toutes les sources pèsent le même poids.</li>
+      <li>L'importance d'un sujet ne dépend d'aucune rédaction en particulier : elle vient surtout du <strong>nombre de pays</strong> dont les rédactions le traitent, puis du nombre de rédactions, de sa présence dans leurs « unes » et de sa fraîcheur. Plusieurs journaux d'un même pays n'apportent qu'un bonus décroissant : la presse française, plus nombreuse dans les sources, ne gonfle donc pas ses propres sujets.</li>
       <li>Le titre affiché est repris en priorité d'une source de <strong>service public ou institutionnelle</strong> (franceinfo, France 24, RFI, Euronews, Vie publique), au ton généralement plus factuel.</li>
       <li>Pour chaque sujet, la liste de toutes les rédactions qui l'ont couvert est affichée, avec leur famille éditoriale, pour que vous puissiez comparer les angles.</li>
       <li>Les résumés reprennent uniquement les titres et chapôs, sans commentaire ajouté.</li>

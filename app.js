@@ -4,7 +4,7 @@ const DOMAINS = {
   securite: ["Sécurité et défense", "#a3262a"], societe: ["Société", "#c46a12"], environnement: ["Environnement", "#4f8a1c"],
   tech: ["Sciences et tech", "#127c9c"], sante: ["Santé", "#c2366f"], culture: ["Culture et sport", "#6b5a3e"],
 };
-const SCALES = { tout: "Tout", france: "France", europe: "Europe", monde: "Monde" };
+const SCALES = { france: "France", europe: "Europe", monde: "Monde" };
 const SCALE_NAME = { france: "France", europe: "Europe", monde: "Monde" };
 const BUBBLES = 36;
 
@@ -15,7 +15,7 @@ const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? 
                 set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} } };
 
 const state = {
-  scale: store.get("scale", "tout"),
+  scale: SCALES[store.get("scale", "france")] ? store.get("scale", "france") : "france",
   domains: new Set(store.get("domains", Object.keys(DOMAINS))),
   latest: null, index: null, day: null, period: "jour", cache: {},
 };
@@ -24,6 +24,10 @@ const fmtDay = (iso, opt = { weekday: "long", day: "numeric", month: "long" }) =
   new Date(iso + "T12:00:00").toLocaleDateString("fr-FR", opt);
 const fmtTime = (iso) => new Date(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
 const plural = (n, w) => `${n} ${w}${n > 1 ? "s" : ""}`;
+const coverage = (s) => {
+  const c = (s.countries || []).length;
+  return plural(s.sources, "rédaction") + (c > 1 ? ` · ${c} pays` : "");
+};
 
 async function getJSON(path) {
   if (state.cache[path]) return state.cache[path];
@@ -33,7 +37,7 @@ async function getJSON(path) {
 }
 
 function filtered(stories) {
-  return stories.filter((s) => (state.scale === "tout" || s.scale === state.scale) && state.domains.has(s.domain));
+  return stories.filter((s) => s.scale === state.scale && state.domains.has(s.domain));
 }
 
 /* ---------- filtres ---------- */
@@ -126,7 +130,7 @@ for (const el of [$("#field"), $("#hfield")]) {
     const b = e.target.closest(".b:not(.main)"); const tip = $("#tip");
     if (!b) { tip.hidden = true; return; }
     const s = el._leaves[+b.dataset.i].data;
-    tip.textContent = `${s.title} · ${plural(s.sources, "rédaction")}`;
+    tip.textContent = `${s.title} · ${coverage(s)}`;
     tip.hidden = false;
     tip.style.left = Math.min(e.clientX + 14, innerWidth - 300) + "px"; tip.style.top = e.clientY + 16 + "px";
   });
@@ -140,8 +144,7 @@ function drawRanking(el, stories, limit = 40) {
     const [label, color] = DOMAINS[s.domain] || DOMAINS.societe;
     return `<li data-i="${i}" style="--c:${color}" tabindex="0"><span class="n">${i + 1}</span>
       <span class="t">${esc(s.title)}</span>
-      <span class="s"><strong>${s.sources}</strong>${s.sources > 1 ? "rédactions" : "rédaction"}</span>
-      <span class="m"><b>${esc(label)}</b><span>${esc(SCALE_NAME[s.scale])}</span><span>${esc(fmtTime(s.last))}</span></span></li>`;
+      <span class="m"><b>${esc(label)}</b><span>${esc(SCALE_NAME[s.scale])}</span><span>${esc(coverage(s))}</span></span></li>`;
   }).join("") || `<li><span></span><span class="t">Aucun sujet pour ces filtres.</span></li>`;
 }
 for (const id of ["#ranking", "#hranking"]) {
@@ -161,11 +164,11 @@ function openStory(s) {
   $("#d-meta").innerHTML = `<b>${esc(label)}</b><span>${esc(SCALE_NAME[s.scale])}</span><span>Importance ${esc(s.score)}/100</span><span>Rang ${esc(s.rank)}</span>`;
   $("#d-title").textContent = s.title;
   $("#d-sum").textContent = s.summary || "";
-  $("#d-count").textContent = plural(s.sources, "rédaction");
+  $("#d-count").textContent = coverage(s);
   $("#d-arts").innerHTML = (s.articles || []).map((a) => {
     const u = safeUrl(a.link) || (a.link?.startsWith("http://") ? a.link : "");
     return `<li><a href="${esc(u)}" target="_blank" rel="noopener">${esc(a.title)}</a>
-      <small>${esc(a.source)} · ${esc(a.family)} · ${esc(new Date(a.date).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</small></li>`;
+      <small>${esc(a.source)} · ${esc(a.country || "")} · ${esc(a.family)} · ${esc(new Date(a.date).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</small></li>`;
   }).join("");
   lastFocus = document.activeElement;
   d.hidden = false; $(".close").focus();
@@ -242,7 +245,7 @@ async function loadReading() {
     const days = (state.index?.days || []).slice(0, 14);
     const data = await Promise.all(days.map((d) => getJSON(`data/days/${d}.json`).catch(() => null)));
     el.innerHTML = data.filter(Boolean).map((d) => `<article>${summaryHTML(d.summary, d.date)}
-      <ol>${d.stories.slice(0, 5).map((s, i) => `<li data-day="${esc(d.date)}" data-i="${i}">${esc(s.title)} <span>· ${plural(s.sources, "rédaction")}</span></li>`).join("")}</ol></article>`).join("")
+      <ol>${d.stories.slice(0, 5).map((s, i) => `<li data-day="${esc(d.date)}" data-i="${i}">${esc(s.title)} <span>· ${esc(coverage(s))}</span></li>`).join("")}</ol></article>`).join("")
       || "<p>Pas encore de résumé.</p>";
   } else {
     const weeks = (state.index?.weeks || []).slice(0, 8);
@@ -268,7 +271,7 @@ async function start() {
   }
   const L = state.latest;
   $("#edition").textContent = `Édition du ${L.edition} · ${fmtDay(L.date)} · mise à jour à ${fmtTime(L.generated)} · ${L.articles} articles de ${plural(L.sources.length, "rédaction")}`;
-  $("#sourcelist").innerHTML = L.sources.map((s) => `<div>${esc(s.name)}<small>${esc(s.family)} · ${plural(s.count, "article")}</small></div>`).join("");
+  $("#sourcelist").innerHTML = L.sources.map((s) => `<div>${esc(s.name)}<small>${esc(s.country || "")} · ${esc(s.family)}</small></div>`).join("");
   route();
 }
 start();

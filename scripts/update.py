@@ -3,7 +3,7 @@
 lus par l'application (dossier data/).
 
 Principe de neutralité :
-  * l'importance d'un sujet = combien de rédactions DIFFÉRENTES le traitent,
+  * l'importance d'un sujet = combien de PAYS et de rédactions le traitent,
     s'il est mis à la une, et sa fraîcheur. Aucune source ne pèse plus qu'une
     autre dans ce calcul ;
   * le titre affiché est repris en priorité d'une source de service public
@@ -28,8 +28,8 @@ from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(__file__))
-from sources import SOURCES  # noqa: E402
-from lexicon import DOMAINS, DOMAIN_KEYWORDS, EUROPE_KEYWORDS, MONDE_KEYWORDS, FRANCE_KEYWORDS, STOPWORDS  # noqa: E402
+from sources import SOURCES, COUNTRIES  # noqa: E402
+from lexicon import DOMAINS, DOMAIN_KEYWORDS, EUROPE_KEYWORDS, MONDE_KEYWORDS, FRANCE_KEYWORDS, STOPWORDS, ALIASES  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
@@ -76,8 +76,10 @@ def tokens(text):
     for w in re.findall(r"[a-z0-9]+", fold(text)):
         if len(w) < 4 or w in STOPWORDS or w.isdigit() and len(w) != 4:
             continue
+        w = ALIASES.get(w, w)
         if len(w) > 5 and w.endswith(("s", "x")):
             w = w[:-1]
+        w = ALIASES.get(w, w)
         out.add(w[:9])  # racine grossière : « présidentielle » ≈ « présidentiel »
     return out
 
@@ -165,6 +167,8 @@ def read_feed(src):
             "cats": cats,
             "source": src["name"],
             "family": src["family"],
+            "country": src["country"],
+            "lang": src["lang"],
             "une": src["une"],
             "hint": src["hint"],
             "scale": src["scale"],
@@ -268,7 +272,7 @@ def classify_domain(title, body, hints, cats):
     return best if scores[best] > 0 else "societe"
 
 
-def classify_scale(title, body, scales):
+def classify_scale(title, body, scales, only_fr=False):
     t, b = " " + fold(title) + " ", " " + fold(body) + " "
     votes = {"france": _hits(FRANCE_KEYWORDS, t, b) * 1.0,
              "europe": _hits(EUROPE_KEYWORDS, t, b) * 1.1,
@@ -276,31 +280,44 @@ def classify_scale(title, body, scales):
     for sc in set(scales):
         if sc:
             votes[sc] += 2
+    # Sujet couvert uniquement par la presse française et qui parle de la
+    # France dans ses titres : c'est une actualité nationale.
+    if only_fr and _hits(FRANCE_KEYWORDS, t, "") > 0:
+        votes["france"] += 6
     if max(votes.values()) == 0:
         return "france"  # flux généralistes français sans indice géographique
     return max(votes, key=votes.get)
 
 
 def build_story(g, now):
+    import math
     sources = {}
     for a in g:
         sources.setdefault(a["source"], a)
     n_src = len(sources)
-    une = len({a["source"] for a in g if a["une"]})
+    # Diversité internationale : chaque pays compte, et plusieurs rédactions
+    # d'un même pays n'ajoutent qu'un bonus décroissant (1, 2, 4 rédactions
+    # du même pays valent 1 ; 2 ; 3). Ainsi la presse française, nombreuse
+    # dans les sources, ne gonfle pas artificiellement ses propres sujets.
+    per_country = {}
+    for a in sources.values():
+        per_country[a["country"]] = per_country.get(a["country"], 0) + 1
+    breadth = sum(1 + math.log2(k) for k in per_country.values())
+    une = len({a["country"] for a in g if a["une"]})
     newest = max(a["date"] for a in g)
     age_h = (now - newest).total_seconds() / 3600
     fresh = max(0.0, 1 - age_h / MAX_AGE_H)
-    raw = 10 * n_src + 4 * une + min(len(g), 12) + 6 * fresh
+    raw = 10 * breadth + 4 * len(per_country) + 3 * une + 0.5 * min(len(g), 12) + 6 * fresh
 
-    # Titre : on privilégie une source neutre, puis la plus ancienne mention.
-    ordered = sorted(g, key=lambda a: (not a["neutral"], a["date"]))
+    # Titre : en français si possible, d'une source neutre, la plus ancienne.
+    ordered = sorted(g, key=lambda a: (a["lang"] != "fr", not a["neutral"], a["date"]))
     lead = ordered[0]
     summary = next((a["summary"] for a in ordered if len(a["summary"]) > 60), lead["summary"])
     image = lead["image"] or next((a["image"] for a in ordered if a["image"]), "")
     titles = " | ".join(a["title"] for a in g)
     bodies = " | ".join(a["summary"] for a in g)
     domain = classify_domain(titles, bodies, [a["hint"] for a in g], [c for a in g for c in a["cats"]])
-    scale = classify_scale(titles, bodies, [a["scale"] for a in g])
+    scale = classify_scale(titles, bodies, [a["scale"] for a in g], only_fr=set(per_country) == {"FR"})
     sid = hashlib.sha1(fold(lead["title"]).encode()).hexdigest()[:10]
     return {
         "id": sid,
@@ -311,11 +328,13 @@ def build_story(g, now):
         "scale": scale,
         "raw": round(raw, 2),
         "sources": n_src,
+        "countries": sorted(per_country),
         "une": une,
         "first": min(a["date"] for a in g).isoformat(timespec="minutes"),
         "last": newest.isoformat(timespec="minutes"),
         "articles": [
-            {"source": a["source"], "family": a["family"], "title": a["title"], "link": a["link"],
+            {"source": a["source"], "family": a["family"], "country": COUNTRIES.get(a["country"], a["country"]),
+             "title": a["title"], "link": a["link"],
              "date": a["date"].isoformat(timespec="minutes")}
             for a in sorted(sources.values(), key=lambda a: a["date"])
         ],
@@ -365,7 +384,7 @@ def day_summary(day, stories, label):
     if not stories:
         return {"date": day, "label": label, "headline": "", "paragraphs": []}
     top = stories[0]
-    paras = [f"Sujet le plus couvert : {q(top['title'])}, traité par {top['sources']} rédaction{'s' if top['sources'] > 1 else ''}. {top['summary']}".strip()]
+    paras = [f"Sujet le plus couvert : {q(top['title'])}, traité par {top['sources']} rédaction{'s' if top['sources'] > 1 else ''} de {len(top.get('countries', [])) or 1} pays. {top['summary']}".strip()]
     for sc in ("france", "europe", "monde"):
         items = [s for s in stories[1:] if s["scale"] == sc][:3]
         if not items:
@@ -463,7 +482,8 @@ def main():
 
     counts = {}
     for a in arts:
-        c = counts.setdefault(a["source"], {"name": a["source"], "family": a["family"], "count": 0})
+        c = counts.setdefault(a["source"], {"name": a["source"], "family": a["family"],
+                                            "country": COUNTRIES.get(a["country"], a["country"]), "count": 0})
         c["count"] += 1
     feeds_ok = sorted(counts.values(), key=lambda c: c["name"])
     latest = {
