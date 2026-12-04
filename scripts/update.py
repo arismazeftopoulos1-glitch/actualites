@@ -272,7 +272,7 @@ def classify_domain(title, body, hints, cats):
     return best if scores[best] > 0 else "societe"
 
 
-def classify_scale(title, body, scales, only_fr=False):
+def classify_scale(title, body, scales, only_fr=False, no_fr=False):
     t, b = " " + fold(title) + " ", " " + fold(body) + " "
     votes = {"france": _hits(FRANCE_KEYWORDS, t, b) * 1.0,
              "europe": _hits(EUROPE_KEYWORDS, t, b) * 1.1,
@@ -285,7 +285,9 @@ def classify_scale(title, body, scales, only_fr=False):
     if only_fr and _hits(FRANCE_KEYWORDS, t, "") > 0:
         votes["france"] += 6
     if max(votes.values()) == 0:
-        return "france"  # flux généralistes français sans indice géographique
+        # Sans indice géographique : national si la presse francophone en parle,
+        # sinon c'est une actualité étrangère.
+        return "monde" if no_fr else "france"
     return max(votes, key=votes.get)
 
 
@@ -317,7 +319,8 @@ def build_story(g, now):
     titles = " | ".join(a["title"] for a in g)
     bodies = " | ".join(a["summary"] for a in g)
     domain = classify_domain(titles, bodies, [a["hint"] for a in g], [c for a in g for c in a["cats"]])
-    scale = classify_scale(titles, bodies, [a["scale"] for a in g], only_fr=set(per_country) == {"FR"})
+    scale = classify_scale(titles, bodies, [a["scale"] for a in g], only_fr=set(per_country) == {"FR"},
+                           no_fr=not any(c in per_country for c in ("FR", "BE", "CH", "CA")))
     sid = hashlib.sha1(fold(lead["title"]).encode()).hexdigest()[:10]
     return {
         "id": sid,

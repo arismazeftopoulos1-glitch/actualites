@@ -62,12 +62,11 @@ SOURCES = [
     # ---------------- Europe francophone ----------------
     S("Euronews", "EU", "fr", "Média européen", "https://fr.euronews.com/rss", une=True, scale="europe", neutral=True),
     S("RTBF", "BE", "fr", "Service public belge", "https://rss.rtbf.be/article/rss/highlight_rtbf_info.xml", une=True, neutral=True),
-    S("Le Soir", "BE", "fr", "Quotidien belge de référence", "https://www.lesoir.be/rss2/2/cible_principale"),
     S("RTS", "CH", "fr", "Service public suisse", "https://www.rts.ch/info/?format=rss/news", une=True, neutral=True),
     S("Le Temps", "CH", "fr", "Quotidien suisse de référence", "https://www.letemps.ch/articles.rss"),
     S("Radio-Canada", "CA", "fr", "Service public canadien", "https://ici.radio-canada.ca/rss/96", scale="monde", neutral=True),
-    S("Le Devoir", "CA", "fr", "Quotidien québécois de référence", "https://www.ledevoir.com/rss/section/international.xml?id=76", scale="monde"),
-    S("DW (français)", "DE", "fr", "Service public allemand", "https://rss.dw.com/rdf/rss-fr-all", une=True, neutral=True),
+    S("Le Devoir", "CA", "fr", "Quotidien québécois de référence", "https://www.ledevoir.com/rss/manchettes.xml"),
+    S("DW (français)", "DE", "fr", "Service public allemand", "https://rss.dw.com/xml/rss-fr-all", une=True, neutral=True),
     S("ONU Info", "ONU", "fr", "Institution internationale", "https://news.un.org/feed/subscribe/fr/news/all/rss.xml", scale="monde", neutral=True),
     # ---------------- Grands médias étrangers (anglais) ----------------
     S("BBC News", "UK", "en", "Service public britannique", "https://feeds.bbci.co.uk/news/world/rss.xml", une=True, scale="monde", neutral=True),
@@ -84,6 +83,5 @@ SOURCES = [
     S("The Japan Times", "JP", "en", "Quotidien japonais de référence", "https://www.japantimes.co.jp/feed/"),
     S("South China Morning Post", "HK", "en", "Quotidien de Hong Kong", "https://www.scmp.com/rss/91/feed", scale="monde"),
     S("The Hindu", "IN", "en", "Quotidien indien de référence", "https://www.thehindu.com/news/international/feeder/default.rss", scale="monde"),
-    S("The Times of Israel", "IL", "en", "Quotidien israélien", "https://www.timesofisrael.com/feed/"),
     S("ABC News (Australie)", "AU", "en", "Service public australien", "https://www.abc.net.au/news/feed/51120/rss.xml", neutral=True),
 ]

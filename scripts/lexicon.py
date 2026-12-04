@@ -69,7 +69,7 @@ EUROPE_KEYWORDS = [" eu ", " european", " brussels", " germany", " german", " br
                    " canaries", " baleares", " sicile", " ecosse", " afd ", " vox ", " schengen", " frontex",
                    " eurodepute", " vingt-sept", " 27 etats"]
 
-MONDE_KEYWORDS = [" china", " chinese", " united states", " us ", " america", " russia", " russian", " israeli", " iranian", " india", " indian", " japan", " japanese", " africa", " syria", " lebanon", " turkey", " mexico", " brazil", " canada", " korea", " saudi", " egypt", " venezuela", " etats-unis", " americain", " washington", " trump", " maison blanche", " chine", " chinois",
+MONDE_KEYWORDS = [" indonesia", " papua", " philippine", " vietnam", " thailand", " pakistan", " afghan", " nigeria", " kenya", " sudan", " ethiopia", " colombia", " argentin", " chile", " peru", " cuba", " havana", " haiti", " australia", " taiwan", " gaza", " hamas", " hezbollah", " tehran", " beirut", " damascus", " baghdad", " cairo", " delhi", " tokyo", " seoul", " white house", " trump", " washington", " pentagon", " china", " chinese", " united states", " us ", " america", " russia", " russian", " israeli", " iranian", " india", " indian", " japan", " japanese", " africa", " syria", " lebanon", " turkey", " mexico", " brazil", " canada", " korea", " saudi", " egypt", " venezuela", " etats-unis", " americain", " washington", " trump", " maison blanche", " chine", " chinois",
                   " pekin", " xi jinping", " japon", " coree", " inde ", " indien", " russie", " russe", " moscou",
                   " poutine", " kremlin", " israel", " gaza", " palestin", " liban", " syrie", " iran", " irak",
                   " turquie", " arabie", " qatar", " egypte", " afrique", " mali", " niger", " burkina",
