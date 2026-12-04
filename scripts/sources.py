@@ -66,7 +66,6 @@ SOURCES = [
     S("Le Temps", "CH", "fr", "Quotidien suisse de référence", "https://www.letemps.ch/articles.rss"),
     S("Radio-Canada", "CA", "fr", "Service public canadien", "https://ici.radio-canada.ca/rss/96", scale="monde", neutral=True),
     S("Le Devoir", "CA", "fr", "Quotidien québécois de référence", "https://www.ledevoir.com/rss/manchettes.xml"),
-    S("DW (français)", "DE", "fr", "Service public allemand", "https://rss.dw.com/xml/rss-fr-all", une=True, neutral=True),
     S("ONU Info", "ONU", "fr", "Institution internationale", "https://news.un.org/feed/subscribe/fr/news/all/rss.xml", scale="monde", neutral=True),
     # ---------------- Grands médias étrangers (anglais) ----------------
     S("BBC News", "UK", "en", "Service public britannique", "https://feeds.bbci.co.uk/news/world/rss.xml", une=True, scale="monde", neutral=True),
