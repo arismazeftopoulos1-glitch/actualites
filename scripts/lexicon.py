@@ -101,6 +101,9 @@ lundi mardi mercredi jeudi vendredi samedi dimanche janvier fevrier mars avril j
 septembre octobre novembre decembre
 said says after over about into more their they were been what when amid would could than just year years
 week first after people live news update latest report reports video watch photo photos analysis opinion
+les des une est par sur pas qui que son ses aux sans car ont ete mis lui moi ans fin vie mal bon top via
+cet ces tel ici non oui peu mai dit lors pres the and for are was has its but not new how why who out off
+can may all one two get got his her him she you our now day big top law war set see own any yet
 """.split())
 
 # Équivalences pour regrouper des titres français et anglais sur un même sujet.
