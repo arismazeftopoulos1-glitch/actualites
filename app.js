@@ -161,14 +161,15 @@ function openStory(s) {
   const img = safeUrl(s.image);
   $("#d-media").innerHTML = `<div class="fallback"></div>${img ? `<img src="${esc(img)}" alt="" referrerpolicy="no-referrer">` : ""}`;
   $("#d-media img")?.addEventListener("error", (e) => e.target.remove());
-  $("#d-meta").innerHTML = `<b>${esc(label)}</b><span>${esc(SCALE_NAME[s.scale])}</span><span>Importance ${esc(s.score)}/100</span><span>Rang ${esc(s.rank)}</span>`;
+  const also = (s.also || []).filter((k) => DOMAINS[k]).map((k) => DOMAINS[k][0]);
+  $("#d-meta").innerHTML = `<b>${esc(label)}</b>${also.length ? `<span>Aussi : ${esc(also.join(", "))}</span>` : ""}<span>${esc(SCALE_NAME[s.scale])}</span><span>Importance ${esc(s.score)}/100</span><span>Rang ${esc(s.rank)}</span>`;
   $("#d-title").textContent = s.title;
   $("#d-sum").textContent = s.summary || "";
   $("#d-count").textContent = coverage(s);
   $("#d-arts").innerHTML = (s.articles || []).map((a) => {
     const u = safeUrl(a.link) || (a.link?.startsWith("http://") ? a.link : "");
     return `<li><a href="${esc(u)}" target="_blank" rel="noopener">${esc(a.title)}</a>
-      <small>${esc(a.source)} · ${esc(a.country || "")} · ${esc(a.family)} · ${esc(new Date(a.date).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</small></li>`;
+      <small>${esc(a.source)} · ${esc(a.country || "")} · ${esc(a.family)}${a.translated ? " · titre traduit" : ""} · ${esc(new Date(a.date).toLocaleString("fr-FR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }))}</small></li>`;
   }).join("");
   lastFocus = document.activeElement;
   d.hidden = false; $(".close").focus();

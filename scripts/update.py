@@ -11,6 +11,10 @@ Principe de neutralité :
   * les résumés sont construits uniquement à partir des titres et chapôs,
     sans commentaire ajouté.
 
+Les articles des rédactions étrangères sont traduits en français (titre et
+chapô) avant le regroupement : l'application est entièrement en français et
+un même sujet est reconnu quelle que soit la langue de la source.
+
 Aucune dépendance externe : bibliothèque standard Python uniquement.
 """
 import datetime as dt
@@ -18,6 +22,7 @@ import email.utils
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import sys
@@ -29,6 +34,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(__file__))
 from sources import SOURCES, COUNTRIES  # noqa: E402
+from translate import Translator  # noqa: E402
 from lexicon import DOMAINS, DOMAIN_KEYWORDS, EUROPE_KEYWORDS, MONDE_KEYWORDS, FRANCE_KEYWORDS, STOPWORDS, ALIASES  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -74,7 +80,9 @@ def fold(s):
 def tokens(text):
     out = set()
     for w in re.findall(r"[a-z0-9]+", fold(text)):
-        if len(w) < 4 or w in STOPWORDS or w.isdigit() and len(w) != 4:
+        # Mots courts ignorés, sauf sigles chiffrés (« G20 », « G7 »).
+        if (len(w) < 4 and not (re.search(r"\d", w) and re.search(r"[a-z]", w))) \
+                or w in STOPWORDS or w.isdigit() and len(w) != 4:
             continue
         w = ALIASES.get(w, w)
         if len(w) > 5 and w.endswith(("s", "x")):
@@ -198,10 +206,49 @@ def collect():
                 prev["image"] = prev["image"] or a["image"]
                 continue
             seen[key] = a
-            a["tok"] = tokens(a["title"]) | {t for t in tokens(a["summary"])}
-            a["ttok"] = tokens(a["title"])
             arts.append(a)
+    translate_articles(arts)
+    for a in arts:
+        # Mots du titre en français, plus ceux du titre d'origine : les noms
+        # propres et les sigles se retrouvent ainsi dans toutes les langues.
+        a["ttok"] = tokens(a["title"]) | tokens(a.get("title_orig", ""))
+        a["tok"] = a["ttok"] | tokens(a["summary"])
     return arts
+
+
+TRANSLATOR = None
+
+
+def translator():
+    global TRANSLATOR
+    if TRANSLATOR is None:
+        TRANSLATOR = Translator(os.path.join(DATA, "translations.json"))
+    return TRANSLATOR
+
+
+def translate_articles(arts):
+    """Traduit en français le titre des articles étrangers (avant le
+    regroupement). Les chapôs ne sont traduits que pour les sujets retenus,
+    voir translate_summaries : cela limite le volume envoyé au service."""
+    foreign = [a for a in arts if a["lang"] != "fr"]
+    for lang in sorted({a["lang"] for a in foreign}):
+        group = [a for a in foreign if a["lang"] == lang]
+        fr = translator().translate([a["title"] for a in group], lang)
+        for a in group:
+            if a["title"] in fr:
+                a["title_orig"] = a["title"]
+                a["title"] = fr[a["title"]]
+                a["translated"] = True
+
+
+def translate_summaries(stories):
+    """Traduit le chapô des sujets retenus quand il vient d'une source étrangère."""
+    todo = [s for s in stories if s.get("_sum_lang", "fr") != "fr"]
+    for lang in sorted({s["_sum_lang"] for s in todo}):
+        group = [s for s in todo if s["_sum_lang"] == lang]
+        fr = translator().translate([s["summary"] for s in group], lang)
+        for s in group:
+            s["summary"] = fr.get(s["summary"], s["summary"])
 
 
 # ---------------------------------------------------------------- regroupement
@@ -210,7 +257,6 @@ IDF = {}
 
 def compute_idf(arts):
     """Un mot rare (« Eisenkot ») pèse plus qu'un mot fréquent (« 2027 »)."""
-    import math
     df = {}
     for a in arts:
         for t in a["tok"]:
@@ -248,7 +294,55 @@ def cluster(arts):
             best[1].append(a)
         else:
             groups.append([a])
-    return groups
+    return merge_groups(groups)
+
+
+def profile(g):
+    """Empreinte d'un groupe : poids de chaque mot selon sa rareté et la part
+    des articles du groupe qui l'emploient (titre plein poids, chapô moindre)."""
+    p = {}
+    for a in g:
+        for t in a["tok"]:
+            p[t] = p.get(t, 0) + (1.0 if t in a["ttok"] else 0.4)
+    return {t: c / len(g) * IDF.get(t, 4.0) for t, c in p.items()}
+
+
+def cosine(p, q):
+    if len(p) > len(q):
+        p, q = q, p
+    dot = sum(v * q.get(t, 0) for t, v in p.items())
+    if not dot:
+        return 0.0
+    return dot / math.sqrt(sum(v * v for v in p.values()) * sum(v * v for v in q.values()))
+
+
+def merge_groups(groups, threshold=0.27):
+    """Second passage : un grand sujet (une explosion, une démission...) est
+    souvent couvert sous des angles différents et se retrouvait éclaté en
+    plusieurs bulles, parfois dans des domaines différents. On fusionne les
+    groupes dont l'empreinte lexicale est proche."""
+    groups = sorted(groups, key=len, reverse=True)
+    profs = [profile(g) for g in groups]
+    alive = [True] * len(groups)
+    changed = True
+    while changed:
+        changed = False
+        for i in range(len(groups) - 1, -1, -1):  # des plus petits aux plus grands
+            if not alive[i]:
+                continue
+            best, target = threshold, None
+            for j in range(len(groups)):
+                if j == i or not alive[j] or len(groups[j]) < len(groups[i]):
+                    continue
+                c = cosine(profs[i], profs[j])
+                if c >= best:
+                    best, target = c, j
+            if target is not None:
+                groups[target].extend(groups[i])
+                profs[target] = profile(groups[target])
+                alive[i] = False
+                changed = True
+    return [g for g, ok in zip(groups, alive) if ok]
 
 
 # ---------------------------------------------------------------- classement
@@ -268,8 +362,13 @@ def classify_domain(title, body, hints, cats):
         for d, words in DOMAIN_KEYWORDS.items():
             if any(w in fc for w in words):
                 scores[d] += 1
-    best = max(scores, key=scores.get)
-    return best if scores[best] > 0 else "societe"
+    ranked = sorted(scores, key=scores.get, reverse=True)
+    best = ranked[0]
+    if scores[best] <= 0:
+        return "societe", []
+    # Autres domaines nettement présents (affichés à titre indicatif).
+    also = [d for d in ranked[1:3] if scores[d] >= max(3, 0.6 * scores[best])]
+    return best, also
 
 
 def classify_scale(title, body, scales, only_fr=False, no_fr=False):
@@ -292,7 +391,6 @@ def classify_scale(title, body, scales, only_fr=False, no_fr=False):
 
 
 def build_story(g, now):
-    import math
     sources = {}
     for a in g:
         sources.setdefault(a["source"], a)
@@ -314,20 +412,21 @@ def build_story(g, now):
     # Titre : en français si possible, d'une source neutre, la plus ancienne.
     ordered = sorted(g, key=lambda a: (a["lang"] != "fr", not a["neutral"], a["date"]))
     lead = ordered[0]
-    summary = next((a["summary"] for a in ordered if len(a["summary"]) > 60), lead["summary"])
+    sum_art = next((a for a in ordered if len(a["summary"]) > 60), lead)
     image = lead["image"] or next((a["image"] for a in ordered if a["image"]), "")
     titles = " | ".join(a["title"] for a in g)
     bodies = " | ".join(a["summary"] for a in g)
-    domain = classify_domain(titles, bodies, [a["hint"] for a in g], [c for a in g for c in a["cats"]])
+    domain, also = classify_domain(titles, bodies, [a["hint"] for a in g], [c for a in g for c in a["cats"]])
     scale = classify_scale(titles, bodies, [a["scale"] for a in g], only_fr=set(per_country) == {"FR"},
                            no_fr=not any(c in per_country for c in ("FR", "BE", "CH", "CA")))
     sid = hashlib.sha1(fold(lead["title"]).encode()).hexdigest()[:10]
     return {
         "id": sid,
         "title": lead["title"],
-        "summary": summary,
+        "summary": sum_art["summary"],
         "image": image,
         "domain": domain,
+        "also": also,
         "scale": scale,
         "raw": round(raw, 2),
         "sources": n_src,
@@ -337,12 +436,13 @@ def build_story(g, now):
         "last": newest.isoformat(timespec="minutes"),
         "articles": [
             {"source": a["source"], "family": a["family"], "country": COUNTRIES.get(a["country"], a["country"]),
-             "title": a["title"], "link": a["link"],
+             "title": a["title"], "link": a["link"], **({"translated": True} if a.get("translated") else {}),
              "date": a["date"].isoformat(timespec="minutes")}
             for a in sorted(sources.values(), key=lambda a: a["date"])
         ],
         "_tok": sorted(set().union(*(a["ttok"] for a in g))),
         "_lead": lead,
+        "_sum_lang": sum_art["lang"],
     }
 
 
@@ -467,6 +567,59 @@ def merge_day(old, new):
     return out
 
 
+FOREIGN_SOURCES = {src["name"]: src["lang"] for src in SOURCES if src["lang"] != "fr"}
+
+
+def _replace_all(obj, mapping):
+    """Remplace partout (y compris dans les paragraphes de résumé) les textes
+    d'origine par leur traduction."""
+    if isinstance(obj, str):
+        if obj in mapping:
+            return mapping[obj]
+        for orig, fr in mapping.items():
+            if len(orig) > 25 and orig in obj:
+                obj = obj.replace(orig, fr)
+        return obj
+    if isinstance(obj, list):
+        return [_replace_all(x, mapping) for x in obj]
+    if isinstance(obj, dict):
+        return {k: (v if k in ("link", "id", "image", "source") else _replace_all(v, mapping)) for k, v in obj.items()}
+    return obj
+
+
+def translate_history():
+    """Traduit les sujets en anglais déjà enregistrés dans l'historique (jours
+    et semaines antérieurs à la traduction automatique). Sans effet une fois
+    l'historique entièrement en français."""
+    for folder in ("days", "weeks"):
+        path = os.path.join(DATA, folder)
+        if not os.path.isdir(path):
+            continue
+        for name in sorted(os.listdir(path)):
+            fp = os.path.join(path, name)
+            data = load(fp, None)
+            if not data:
+                continue
+            texts = set()
+            for st in data.get("stories", []):
+                foreign = [a for a in st.get("articles", [])
+                           if a.get("source") in FOREIGN_SOURCES and not a.get("translated")]
+                texts.update(a["title"] for a in foreign)
+                if any(st.get("title") == a["title"] for a in foreign) and st.get("summary"):
+                    texts.add(st["summary"])
+            if not texts:
+                continue
+            fr = translator().translate(sorted(texts), "en")
+            mapping = {o: t for o, t in fr.items() if t and t != o}
+            if not mapping:
+                continue
+            for st in data.get("stories", []):
+                for a in st.get("articles", []):
+                    if a.get("title") in mapping:
+                        a["translated"] = True
+            save(fp, _replace_all(data, mapping))
+
+
 def main():
     now = dt.datetime.now(dt.timezone.utc)
     local = now.astimezone(PARIS)
@@ -481,6 +634,9 @@ def main():
     stories = [build_story(g, now) for g in cluster(arts)]
     score(stories)
     stories = stories[:EDITION_SIZE]
+    translate_summaries(stories)
+    translate_history()
+    translator().save()
     fill_images(stories)
 
     counts = {}
